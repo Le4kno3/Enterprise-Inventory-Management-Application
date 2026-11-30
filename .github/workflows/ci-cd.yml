@@ -1,0 +1,101 @@
+name: CI/CD Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  TF_STATE_BUCKET: your-terraform-state-bucket-name
+  APP_ENV: dev
+
+jobs:
+  build-and-test-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install, lint, build, and package TypeScript app
+        working-directory: app
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+          tar -czf ../app-dist.tar.gz dist package.json package-lock.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-artifact
+          path: app-dist.tar.gz
+          retention-days: 1
+
+  terraform-and-ansible:
+    needs: build-and-test-ts
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ env.APP_ENV }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+
+      - name: Terraform fmt, init, and validate
+        working-directory: terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -input=false \
+            -backend-config="bucket=${{ env.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ env.APP_ENV }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+          terraform validate
+
+      - name: Terraform plan
+        working-directory: terraform
+        run: |
+          terraform plan -input=false -var="environment=${{ env.APP_ENV }}" -out=tfplan
+
+      - name: Terraform apply (main branch only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        working-directory: terraform
+        run: |
+          terraform apply -input=false tfplan
+
+      - name: Download built application artifact
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: app-artifact
+          path: .
+
+      - name: Deploy with Ansible over SSM (main branch only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          RELEASE_ID: ${{ github.sha }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pip ansible-core
+          curl -s "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb" -o /tmp/session-manager-plugin.deb
+          sudo dpkg -i /tmp/session-manager-plugin.deb
+          ansible-galaxy collection install amazon.aws community.aws
+          cd ansible
+          ansible-playbook playbook.yml -e "app_env=${{ env.APP_ENV }}"
