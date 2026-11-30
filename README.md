@@ -53,3 +53,5 @@ git push origin main
 # Retrieve alb_dns_name from terraform output and check the endpoint
 curl -i "http://<ALB_DNS_NAME>/health"
 ```
+### Homepage screenshot
+![Homepage-Screenshot](files/homepage-screenshot.png)
