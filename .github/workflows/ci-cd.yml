@@ -30,20 +30,19 @@ jobs:
           elif [[ "${{ github.ref }}" == "refs/heads/staging" ]]; then
             echo "env=staging" >> $GITHUB_OUTPUT
           else
-            echo "env=development" >> $GITHUB_OUTPUT
+            echo "env=dev" >> $GITHUB_OUTPUT
           fi
 
   # Job 2 - build & test
   build-and-test-ts:
     # runner os
-    needs: determine-env
     runs-on: ubuntu-latest
     steps:
       # Fetch this github repository code
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       # Now prepare node environment and install dependencies
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: "npm"
@@ -59,7 +58,7 @@ jobs:
           tar -czf ../app-dist.tar.gz dist package.json package-lock.json
 
       # Then upload the package to the artifactory
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: app-artifact
           path: app-dist.tar.gz
@@ -67,24 +66,22 @@ jobs:
 
   # Job 3 - deploy & configure
   terraform-and-ansible:
-    
     # dependency on other jobs
     needs: [build-and-test-ts, determine-env]
-    
     # runner os
     runs-on: ubuntu-latest
-    
-    # specify the environment for this job
+    # specify the environment for this job - this will be used for environment specific values, protection rules and secrets
+    # fetch environment from the output of the determine-env job
     environment:
       name: ${{ needs.determine-env.outputs.target_env }}
     
     steps:
       # Infra Build - step 1: fetch this github repository code
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Infra Build - step 2: configure AWS credentials via OIDC
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.3.1
         with:
           role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -110,7 +107,7 @@ jobs:
       - name: Terraform plan
         working-directory: terraform
         run: |
-          terraform plan -input=false -var="environment=${{ env.APP_ENV }}" -out=tfplan
+          terraform plan -input=false -var="environment=${{ needs.determine-env.outputs.target_env }}" -out=tfplan
 
       # Infra Build - step 6: Run Terraform apply (only for main branch)
       - name: Terraform apply (main branch only)
@@ -148,4 +145,4 @@ jobs:
           sudo dpkg -i /tmp/session-manager-plugin.deb
           ansible-galaxy collection install amazon.aws community.aws
           cd ansible
-          ansible-playbook playbook.yml -e "app_env=${{ env.APP_ENV }}"
+          ansible-playbook playbook.yml -e "app_env=${{ needs.determine-env.outputs.target_env }} release_id=${RELEASE_ID}" -i inventory.ini
