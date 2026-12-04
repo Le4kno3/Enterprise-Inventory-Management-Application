@@ -46,6 +46,11 @@ git commit -m "Update inventory application logic"
 git push origin main
 
 # This will trigger the .github/workflows/ci-cd.yml workflow on main branch.
+- The workflow will look for the branch name, and fetch the environment based on the branch name
+    - if branch = "main" /or/ github.ref = "refs/heads/main" => then set `env:"prod"`
+    - if branch = "uat" /or/ github.ref = "refs/heads/uat" => then set `env:"uat"`
+    - if branch = "stage" /or/ github.ref = "refs/heads/staging" => then set `env:"stage"`
+    - if branch = "dev" /or/ github.ref = "refs/heads/development" => then set `env:"dev"`
 
 # Monitor Github Actions pipeline logs for status and any error
 
